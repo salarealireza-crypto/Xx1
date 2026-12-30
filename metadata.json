@@ -1,0 +1,6 @@
+{
+  "name": "Egunsentia V4.5 Demo",
+  "description": "Egunsentia V4.5 Demo — a persistent underground narrative and management game.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
