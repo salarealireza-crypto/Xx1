@@ -517,7 +517,8 @@ export async function copyTurnPrompt(actionOverride?: string): Promise<{ ok: tru
     return { ok: false, error: detail };
   }
 
-  const built = await buildManualPrompt({ action, history, state, memory });
+  const style = { tone: g.narrativeTone, focus: g.sceneFocus };
+  const built = await buildManualPrompt({ action, history, state, memory, style });
   if (!built.ok) {
     return { ok: false, error: built.error };
   }
@@ -607,7 +608,8 @@ export async function submitAction(raw: string, opts?: { retry?: boolean }) {
 
   try {
     let streamed = "";
-    const result = await playTurnStream({ action: text, history, state, memory }, (chunk) => {
+    const style = { tone: g.narrativeTone, focus: g.sceneFocus };
+    const result = await playTurnStream({ action: text, history, state, memory, style }, (chunk) => {
       streamed += chunk;
       useGame.getState().setStreamingText(streamed);
     });
@@ -658,8 +660,9 @@ export async function regenerateReply(sceneId: string) {
   store.setError(null);
   store.setBusy(true);
   try {
+    const style = { tone: store.narrativeTone, focus: store.sceneFocus };
     const result = await playTurn({
-      data: { action, history, state: JSON.stringify(compactState()), memory: buildMemory() },
+      data: { action, history, state: JSON.stringify(compactState()), memory: buildMemory(), style },
     });
     if (!result.ok) {
       useGame.getState().setError(result.error);

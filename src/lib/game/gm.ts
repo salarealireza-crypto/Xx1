@@ -2,11 +2,17 @@ import type { MemoryPack } from "./types";
 
 export type ChatBeat = { role: "player" | "scene"; text: string };
 
+export type TurnStyle = {
+  tone?: "concise" | "rich" | "tactical";
+  focus?: "auto" | "dialogue" | "politics" | "field" | "crisis";
+};
+
 export type TurnRequestData = {
   action: string;
   history: ChatBeat[];
   state: string;
   memory: MemoryPack;
+  style?: TurnStyle;
 };
 
 export type PlayTurnResult =

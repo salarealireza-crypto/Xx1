@@ -168,6 +168,8 @@ export interface GameStore {
   nightSummary: string | null;
   busy: boolean;
   streamingText: string;
+  narrativeTone: "concise" | "rich" | "tactical";
+  sceneFocus: "auto" | "dialogue" | "politics" | "field" | "crisis";
   error: string | null;
   failedAction: string | null;
   notice: string | null;
@@ -194,10 +196,13 @@ export interface GameStore {
   appendSceneVariant: (id: string, text: string) => void;
   setSceneVariant: (id: string, index: number) => void;
   replaceChatLog: (log: SceneTurn[]) => void;
+  restartChat: () => void;
   markLastPlayerFailed: (failed: boolean) => void;
   pushNote: (text: string) => void;
   setBusy: (busy: boolean) => void;
   setStreamingText: (text: string) => void;
+  setNarrativeTone: (tone: "concise" | "rich" | "tactical") => void;
+  setSceneFocus: (focus: "auto" | "dialogue" | "politics" | "field" | "crisis") => void;
   setError: (error: string | null) => void;
   setFailedAction: (action: string | null) => void;
   setNotice: (notice: string | null) => void;
@@ -207,6 +212,10 @@ export interface GameStore {
   pinChronicle: (id: string) => void;
   editChronicle: (id: string, line: string) => void;
   deleteChronicle: (id: string) => void;
+  addChronicleFact: (line: string, kind?: "canon" | "turn") => void;
+  addThread: (title: string, summary: string, kind?: "thread" | "seed") => void;
+  setThreadStatus: (id: string, status: ThreadItem["status"]) => void;
+  deleteThread: (id: string) => void;
   addEdict: (edict: Edict) => void;
   setDossier: (name: string | null) => void;
   pushToasts: (items: Omit<ToastItem, "id">[]) => void;
@@ -277,6 +286,7 @@ function blank(): Omit<
   | "appendSceneVariant"
   | "setSceneVariant"
   | "replaceChatLog"
+  | "restartChat"
   | "markLastPlayerFailed"
   | "pushNote"
   | "setBusy"
@@ -289,6 +299,10 @@ function blank(): Omit<
   | "pinChronicle"
   | "editChronicle"
   | "deleteChronicle"
+  | "addChronicleFact"
+  | "addThread"
+  | "setThreadStatus"
+  | "deleteThread"
   | "addEdict"
   | "setDossier"
   | "pushToasts"
@@ -323,6 +337,8 @@ function blank(): Omit<
   | "finalizePrivateMarriage"
   | "recordPrivateRelationshipDisclosure"
   | "setStreamingText"
+  | "setNarrativeTone"
+  | "setSceneFocus"
 > {
   return {
     view: "title",
@@ -374,6 +390,8 @@ function blank(): Omit<
     nightSummary: null,
     busy: false,
     streamingText: "",
+    narrativeTone: "rich",
+    sceneFocus: "auto",
     error: null,
     failedAction: null,
     notice: null,
@@ -632,7 +650,8 @@ export const useGame = create<GameStore>()(
             return { ...turn, activeVariant: Math.max(0, Math.min(count - 1, index)) };
           }),
         })),
-      replaceChatLog: (log) => set({ log, view: "play", dock: "platform", platformOpen: false, busy: false, error: null, failedAction: null }),
+      replaceChatLog: (log) => set({ log, view: "play", dock: "platform", platformOpen: false, busy: false, streamingText: "", error: null, failedAction: null }),
+      restartChat: () => set({ log: freshLog(), busy: false, streamingText: "", error: null, failedAction: null, notice: null, nightSummary: null }),
       pushScene: (text, footer, extra) => {
         set({
           log: [
@@ -659,6 +678,8 @@ export const useGame = create<GameStore>()(
         }),
       setBusy: (busy) => set({ busy }),
       setStreamingText: (streamingText) => set({ streamingText }),
+      setNarrativeTone: (narrativeTone) => set({ narrativeTone }),
+      setSceneFocus: (sceneFocus) => set({ sceneFocus }),
       setError: (error) => set({ error, busy: false, streamingText: "" }),
       setFailedAction: (failedAction) => set({ failedAction }),
       setNotice: (notice) => set({ notice }),
@@ -696,6 +717,50 @@ export const useGame = create<GameStore>()(
       deleteChronicle: (id) =>
         set((s) => ({
           chronicle: s.chronicle.filter((c) => c.id !== id || c.pinned),
+        })),
+      addChronicleFact: (line, kind = "canon") =>
+        set((s) => {
+          const text = line.trim();
+          if (!text) return {};
+          return {
+            chronicle: [
+              {
+                id: crypto.randomUUID(),
+                line: text,
+                at: `${s.world.clock.date} · ${s.world.clock.time}`,
+                pinned: kind === "canon",
+                kind,
+              },
+              ...s.chronicle,
+            ],
+          };
+        }),
+      addThread: (title, summary, kind = "thread") =>
+        set((s) => {
+          const t = title.trim();
+          const sum = summary.trim();
+          if (!t) return {};
+          const num = s.threads.length + 1;
+          return {
+            threads: [
+              {
+                id: `T-${num}`,
+                title: t,
+                kind,
+                summary: sum || t,
+                status: "active",
+              },
+              ...s.threads,
+            ],
+          };
+        }),
+      setThreadStatus: (id, status) =>
+        set((s) => ({
+          threads: s.threads.map((t) => (t.id === id ? { ...t, status } : t)),
+        })),
+      deleteThread: (id) =>
+        set((s) => ({
+          threads: s.threads.filter((t) => t.id !== id),
         })),
       addEdict: (edict) => set((s) => ({ edicts: [edict, ...s.edicts] })),
       setDossier: (requestedDossier) => set({ requestedDossier, panel: "07", dock: "platform", platformOpen: true }),

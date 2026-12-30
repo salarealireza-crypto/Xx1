@@ -1,9 +1,14 @@
-import type { SceneTurn } from "./types";
+import type { GameSnapshot, SceneTurn } from "./types";
 
 export const CHAT_ARCHIVE_FORMAT = "EGUNSENTIA_CHAT_ARCHIVE";
-export const CHAT_ARCHIVE_VERSION = 2;
+export const CHAT_ARCHIVE_VERSION = 3;
 const DATA_MARKER = "--- EGUNSENTIA_ARCHIVE_DATA_V2 ---";
-const MAX_ARCHIVE_BYTES = 10_000_000;
+const MAX_ARCHIVE_BYTES = 12_000_000;
+
+export interface ParsedChatArchive {
+  log: SceneTurn[];
+  snapshot?: GameSnapshot;
+}
 
 function encodeBase64Utf8(value: string): string {
   const bytes = new TextEncoder().encode(value);
@@ -24,8 +29,8 @@ function roleLabel(role: SceneTurn["role"]): string {
   return role === "player" ? "THE FIST" : role === "scene" ? "AL" : "SYSTEM NOTE";
 }
 
-/** Human-readable UTF-8 transcript with a lossless embedded payload for exact restoration. */
-export function serializeChatArchive(log: SceneTurn[]): string {
+/** Human-readable UTF-8 transcript with lossless embedded log + optional full game snapshot. */
+export function serializeChatArchive(log: SceneTurn[], snapshot?: GameSnapshot): string {
   const transcript = log.map((turn, index) => {
     const lines = [`[${String(index + 1).padStart(4, "0")}] ${roleLabel(turn.role)}`, turn.text];
     if (turn.role === "scene" && turn.variants?.length) {
@@ -42,23 +47,29 @@ export function serializeChatArchive(log: SceneTurn[]): string {
     version: CHAT_ARCHIVE_VERSION,
     exportedAt: new Date().toISOString(),
     log,
+    ...(snapshot ? { snapshot } : {}),
   }));
-  return `EGUNSENTIA — CHAT HISTORY\nFormat: readable TXT · UTF-8\nMessages: ${log.length}\n\n${transcript}\n\n${DATA_MARKER}\n${payload}\n`;
+  const kindLabel = snapshot ? "Full chat + state backup" : "Chat history backup";
+  return `EGUNSENTIA — CHAT HISTORY\nFormat: readable TXT · UTF-8 (${kindLabel})\nMessages: ${log.length}\n\n${transcript}\n\n${DATA_MARKER}\n${payload}\n`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parsePayload(parsed: unknown): SceneTurn[] {
-  if (!isRecord(parsed) || parsed.format !== CHAT_ARCHIVE_FORMAT || ![1, CHAT_ARCHIVE_VERSION].includes(Number(parsed.version))) {
+function parsePayloadFull(parsed: unknown): ParsedChatArchive {
+  if (
+    !isRecord(parsed) ||
+    parsed.format !== CHAT_ARCHIVE_FORMAT ||
+    ![1, 2, CHAT_ARCHIVE_VERSION].includes(Number(parsed.version))
+  ) {
     throw new Error("This is not a supported EGUNSENTIA chat archive.");
   }
   if (!Array.isArray(parsed.log) || parsed.log.length === 0 || parsed.log.length > 5000) {
     throw new Error("The chat archive is empty or too large.");
   }
 
-  return parsed.log.map((entry, index) => {
+  const log = parsed.log.map((entry, index) => {
     if (!isRecord(entry) || !["player", "scene", "note"].includes(String(entry.role)) || typeof entry.text !== "string") {
       throw new Error(`The chat archive contains an invalid message at position ${index + 1}.`);
     }
@@ -96,21 +107,31 @@ function parsePayload(parsed: unknown): SceneTurn[] {
     }
     return turn;
   });
+
+  const snapshot = isRecord(parsed.snapshot) && isRecord(parsed.snapshot.world)
+    ? (parsed.snapshot as unknown as GameSnapshot)
+    : undefined;
+
+  return { log, snapshot };
 }
 
-export function parseChatArchive(raw: string): SceneTurn[] {
+export function parseChatArchiveFull(raw: string): ParsedChatArchive {
   if (new TextEncoder().encode(raw).length > MAX_ARCHIVE_BYTES) {
-    throw new Error("The chat archive is larger than the 10 MB import limit.");
+    throw new Error("The chat archive is larger than the 12 MB import limit.");
   }
   // Backward compatibility with the original JSON-in-TXT export.
-  if (raw.trimStart().startsWith("{")) return parsePayload(JSON.parse(raw));
+  if (raw.trimStart().startsWith("{")) return parsePayloadFull(JSON.parse(raw));
   const markerIndex = raw.lastIndexOf(DATA_MARKER);
   if (markerIndex < 0) throw new Error("The TXT file does not contain EGUNSENTIA restore data.");
   const encoded = raw.slice(markerIndex + DATA_MARKER.length).trim();
   try {
-    return parsePayload(JSON.parse(decodeBase64Utf8(encoded)));
+    return parsePayloadFull(JSON.parse(decodeBase64Utf8(encoded)));
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("The chat archive")) throw error;
     throw new Error("The TXT archive is damaged or its restore data is incomplete.");
   }
+}
+
+export function parseChatArchive(raw: string): SceneTurn[] {
+  return parseChatArchiveFull(raw).log;
 }

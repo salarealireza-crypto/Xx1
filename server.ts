@@ -45,12 +45,53 @@ type TurnMemory = {
   threads: string[];
 };
 
+type TurnStyle = {
+  tone: "concise" | "rich" | "tactical";
+  focus: "auto" | "dialogue" | "politics" | "field" | "crisis";
+};
+
 type ValidatedTurn = {
   action: string;
   history: ChatBeat[];
   state: string;
   memory: TurnMemory;
 };
+
+const VALID_TONES = new Set<TurnStyle["tone"]>(["concise", "rich", "tactical"]);
+const VALID_FOCUSES = new Set<TurnStyle["focus"]>(["auto", "dialogue", "politics", "field", "crisis"]);
+
+function parseTurnStyle(raw: unknown): TurnStyle {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const tone = typeof obj.tone === "string" && VALID_TONES.has(obj.tone as TurnStyle["tone"])
+    ? (obj.tone as TurnStyle["tone"])
+    : "rich";
+  const focus = typeof obj.focus === "string" && VALID_FOCUSES.has(obj.focus as TurnStyle["focus"])
+    ? (obj.focus as TurnStyle["focus"])
+    : "auto";
+  return { tone, focus };
+}
+
+function buildStyleDirective(style: TurnStyle): string {
+  const toneRule =
+    style.tone === "concise"
+      ? "Keep prose tight and crisp (~260–400 words). Prioritize momentum, decisive beats, and direct dialogue."
+      : style.tone === "tactical"
+        ? "Emphasize operational clarity, distances, headcounts, supplies, leverage, rumors vs verified facts, and concrete risks (~320–500 words)."
+        : "Write rich atmospheric prose (~450–750 words) with sensory underground texture, subtext, and physical character blocking.";
+
+  const focusRule =
+    style.focus === "dialogue"
+      ? "Center the scene on sharp in-character conversation, interruptions, unspoken tension, and distinct personal voices."
+      : style.focus === "politics"
+        ? "Highlight faction leverage, House stakes, council optics, rumors, and hidden agendas."
+        : style.focus === "field"
+          ? "Highlight movement, environment, physical inspections, gate/surface hazards, and spatial detail."
+          : style.focus === "crisis"
+            ? "Maintain taut pacing, urgent choices, escalating pressure, and tangible stakes."
+            : "Balance character, setting, and stakes naturally to fit the player's action.";
+
+  return `NARRATIVE DIRECTIVE\nTone (${style.tone}): ${toneRule}\nFocus (${style.focus}): ${focusRule}\n\nNPC CONTINUITY & EMOTIONAL MEMORY\nTrack how prior slights, favors, unkept promises, and recent scenes color each NPC's tone, posture, and trust. Keep knowledge strictly limited to what each person would realistically know (CONFIRMED vs OFFICIAL vs INTEL vs RUMOR). Never flatten characters into generic exposition.`;
+}
 
 // Load canon JSONs via fs.readFileSync (server-only, no Vite JSON module assumptions).
 const canonDir = path.resolve(__dirname, "src/lib/canon");
@@ -138,7 +179,7 @@ function retrieveExpandedCanon(query: string): string {
   return parts.join("\n\n");
 }
 
-function buildContextAndPrompt(data: ValidatedTurn) {
+function buildContextAndPrompt(data: ValidatedTurn, style: TurnStyle = { tone: "rich", focus: "auto" }) {
   const canon = retrieveExpandedCanon(
     `${data.action} ${data.memory.threads.join(" ")} ${data.history.slice(-2).map((h) => h.text).join(" ")}`,
   );
@@ -158,7 +199,8 @@ function buildContextAndPrompt(data: ValidatedTurn) {
     .filter(Boolean)
     .join("\n\n");
 
-  const contextBlock = `CURRENT STATE\n${data.state}\n\nMEMORY\n${memoryBlock.slice(0, 6000)}\n\nRETRIEVED CANON\n${canon}${summaryReminder}`;
+  const styleDirective = buildStyleDirective(style);
+  const contextBlock = `CURRENT STATE\n${data.state}\n\nMEMORY\n${memoryBlock.slice(0, 6000)}\n\nRETRIEVED CANON\n${canon}\n\n${styleDirective}\n\nPROSE VARIATION\nAvoid repeating opening phrases, imagery, metaphors, or sentence patterns used in recent turns. Keep narration crisp and varied.${summaryReminder}`;
   const systemInstruction = `${SYSTEM_CORE}\n\n${contextBlock}`;
 
   const recentTranscript = data.history
@@ -397,7 +439,8 @@ async function startServer() {
   app.post("/api/ai/build-prompt", (req, res) => {
     try {
       const data = validatePlayTurnInput(req.body) as ValidatedTurn;
-      const { fullPrompt, shouldMaintainSummary } = buildContextAndPrompt(data);
+      const style = parseTurnStyle(req.body?.style);
+      const { fullPrompt, shouldMaintainSummary } = buildContextAndPrompt(data, style);
       res.json({
         ok: true,
         prompt: fullPrompt,
@@ -439,14 +482,17 @@ async function startServer() {
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders?.();
 
-    const { systemInstruction } = buildContextAndPrompt(data);
+    const style = parseTurnStyle(req.body?.style);
+    const { systemInstruction } = buildContextAndPrompt(data, style);
     const input = buildConversationInput(data);
 
     let fullRaw = "";
     let streamedSceneLen = 0;
     let clientClosed = false;
-    req.on("close", () => {
-      clientClosed = true;
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
     });
 
     try {
@@ -527,7 +573,8 @@ async function startServer() {
       return;
     }
 
-    const { systemInstruction } = buildContextAndPrompt(data);
+    const style = parseTurnStyle(req.body?.style);
+    const { systemInstruction } = buildContextAndPrompt(data, style);
     const input = buildConversationInput(data);
     const structuredInstruction = `${systemInstruction}\n\nReturn a JSON object matching the required schema: "scene" (prose only), "footer" ({ time, day, floor, interrupt, prompt }), and "stateJson" (JSON string of changed STATE delta fields only).`;
 

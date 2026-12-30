@@ -1,35 +1,34 @@
-import { useEffect, useState } from "react";
-import { Share2, Smartphone, Volume2, VolumeX } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, Download, FileText, Upload } from "lucide-react";
 import { ActionBar } from "./ActionBar";
 import { AndroidNav, type MobileTab } from "./AndroidNav";
 import { CastPanel } from "./CastPanel";
-import { ChroniclePanel } from "./ChroniclePanel";
 import { ClawMark } from "./ClawMark";
 import { InstallSheet } from "./InstallSheet";
+import { LedgerPanel } from "./LedgerPanel";
 import { PlatformDock } from "./PlatformDock";
 import { SceneView } from "./SceneView";
-import { ThreadsPanel } from "./ThreadsPanel";
 import { TitleScreen } from "./TitleScreen";
 import { GameToasts } from "./Toasts";
 import { APP_NAME, useAndroidApp } from "@/lib/game/android";
+import { parseChatArchiveFull, serializeChatArchive, type ParsedChatArchive } from "@/lib/game/chat-archive";
 import { grokStatus } from "@/lib/game/voice";
 import { migrateLegacySave, useGame } from "@/lib/game/store";
 import { loadSave } from "@/lib/game/save";
 import { receiptPersistenceFromStorage } from "@/lib/game/receipt-persistence.mjs";
 import { blockRemoteSaves, flushSave, markRemoteSaveBaseline, resumeRemoteSaves } from "@/lib/game/play";
+import { hallBackgroundForLocation } from "@/lib/game/portraits";
 import { attachSnapshotAutosave } from "@/lib/game/save-autosave";
 import { attachSaveLifecycle } from "@/lib/game/save-lifecycle";
 import { SaveConflictBanner, type SaveConflict } from "./SaveConflictBanner";
 import { isAudioUnlocked, playSfx, setAmbient, setMasterGain, unlockAudio } from "@/lib/game/sound";
-import { UserButton } from "@/lib/auth/gates";
 import { cn } from "@/lib/utils";
 import type { DockTab } from "@/lib/game/types";
 
 const TABS: { id: DockTab; label: string }[] = [
   { id: "platform", label: "Platform" },
   { id: "cast", label: "Cast" },
-  { id: "threads", label: "Threads" },
-  { id: "chronicle", label: "Chronicle" },
+  { id: "threads", label: "Ledger" },
 ];
 
 function readLocalSaveMeta() {
@@ -64,6 +63,73 @@ export function GameShell() {
   const [hasServerSave, setHasServerSave] = useState(false);
   const [saveConflict, setSaveConflict] = useState<SaveConflict | null>(null);
   const [ready, setReady] = useState(false);
+  const [chatMenuOpen, setChatMenuOpen] = useState(false);
+  const [pendingArchive, setPendingArchive] = useState<ParsedChatArchive | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const chatMenuRef = useRef<HTMLDivElement>(null);
+  const archiveInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!chatMenuOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      if (chatMenuRef.current && !chatMenuRef.current.contains(e.target as Node)) {
+        setChatMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setChatMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [chatMenuOpen]);
+
+  const handleDownloadChatTxt = () => {
+    const state = useGame.getState();
+    const content = serializeChatArchive(state.log, state.snapshot());
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `egunsentia-chat-${new Date().toISOString().slice(0, 10)}.txt`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setChatMenuOpen(false);
+    setArchiveError(null);
+    useGame.getState().setNotice("Full chat and campaign state exported as TXT.");
+  };
+
+  const handleArchiveFile = async (file: File) => {
+    setChatMenuOpen(false);
+    try {
+      const parsed = parseChatArchiveFull(await file.text());
+      setPendingArchive(parsed);
+      setArchiveError(null);
+    } catch (error) {
+      setPendingArchive(null);
+      setArchiveError(error instanceof Error ? error.message : "The chat TXT archive could not be read.");
+    } finally {
+      if (archiveInputRef.current) archiveInputRef.current.value = "";
+    }
+  };
+
+  const handleConfirmArchiveRestore = () => {
+    if (!pendingArchive) return;
+    const store = useGame.getState();
+    if (pendingArchive.snapshot) {
+      store.loadSnapshot({ ...pendingArchive.snapshot, log: pendingArchive.log, view: "play" });
+      store.setNotice(`Restored full campaign and ${pendingArchive.log.length} messages.`);
+    } else {
+      store.replaceChatLog(pendingArchive.log);
+      store.setNotice(`Restored ${pendingArchive.log.length} archived messages.`);
+    }
+    setPendingArchive(null);
+    setArchiveError(null);
+    void flushSave();
+  };
 
   useEffect(() => {
     migrateLegacySave();
@@ -304,20 +370,17 @@ export function GameShell() {
   }
 
   const DockBody =
-    dock === "cast" ? CastPanel : dock === "platform" ? PlatformDock : dock === "chronicle" ? ChroniclePanel : ThreadsPanel;
+    dock === "cast" ? CastPanel : dock === "platform" ? PlatformDock : LedgerPanel;
   const showHall = mobileTab === "hall";
 
   return (
     <div className="flex h-dvh flex-col bg-bg text-fg pt-[env(safe-area-inset-top)]">
       {saveConflict ? <SaveConflictBanner conflict={saveConflict} onLoadAccount={loadAccountCopy} onKeepLocal={keepDeviceCopy} /> : null}
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line px-4">
-        <ClawMark className="size-5 text-accent" />
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-display text-base font-semibold leading-none">{APP_NAME}</p>
-          <p className="mt-1 truncate font-mono text-[10px] uppercase tracking-[0.16em] text-fg-subtle">
-            {world.clock.weekday} {world.clock.date} · {world.clock.time} · {world.clock.floor}
-          </p>
-        </div>
+      <header className="relative z-30 flex h-12 shrink-0 items-center gap-3 border-b border-line px-4">
+        <ClawMark className="size-4 shrink-0 text-accent" />
+        <p className="min-w-0 flex-1 truncate font-mono text-[10px] uppercase tracking-[0.16em] text-fg-subtle">
+          {world.clock.weekday} {world.clock.date} · {world.clock.time} · {world.clock.floor}
+        </p>
         <nav className="hidden items-center gap-1 lg:flex">
           {TABS.map((t) => (
             <button
@@ -328,56 +391,152 @@ export function GameShell() {
                 if (t.id === "platform") useGame.getState().openPlatform();
               }}
               className={cn(
-                "rounded-lg px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] transition-[background-color,color] duration-150",
-                dock === t.id ? "bg-bg-subtle text-fg" : "text-fg-muted hover:text-fg",
+                "rounded-lg px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] transition-[background-color,color] duration-150",
+                (t.id === "threads" ? dock === "threads" || dock === "chronicle" : dock === t.id)
+                  ? "bg-bg-subtle text-fg"
+                  : "text-fg-muted hover:text-fg",
               )}
             >
               {t.label}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          className="rounded-lg p-2 text-fg-muted"
-          aria-label={muted ? "Unmute" : "Mute"}
-          onClick={() => {
-            unlockAudio();
-            useGame.getState().setMuted(!muted);
-          }}
-        >
-          {muted ? <VolumeX className="size-5" /> : <Volume2 className="size-5" />}
-        </button>
-        {android.standalone ? null : (
+
+        {/* Single Chat TXT Backup/Restore Menu */}
+        <div ref={chatMenuRef} className="relative shrink-0">
           <button
             type="button"
-            className="rounded-lg p-2 text-fg-muted"
-            aria-label="Install on Android"
-            onClick={() => setInstallOpen(true)}
+            onClick={() => setChatMenuOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={chatMenuOpen}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-bg-elevated px-2.5 font-mono text-[10px] uppercase tracking-[0.14em] text-fg-muted hover:border-amber-400/50 hover:text-fg"
           >
-            <Smartphone className="size-5" />
+            <FileText className="size-3.5 text-amber-200" />
+            <span>Chat TXT</span>
+            <ChevronDown className={cn("size-3 transition-transform", chatMenuOpen && "rotate-180")} />
           </button>
-        )}
-        <button type="button" className="rounded-lg p-2 text-fg-muted" aria-label="Share app" onClick={() => void android.share()}>
-          <Share2 className="size-5" />
-        </button>
-        <div className="hidden min-w-0 lg:block">
-          <UserButton />
+
+          {chatMenuOpen ? (
+            <div
+              role="menu"
+              className="absolute right-0 top-[calc(100%+6px)] z-50 w-56 overflow-hidden rounded-xl border border-line-strong bg-bg-elevated p-1 shadow-xl"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={handleDownloadChatTxt}
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs text-fg hover:bg-bg-subtle"
+              >
+                <Download className="size-4 shrink-0 text-amber-200" />
+                <div>
+                  <p className="font-medium">Download Chat (.txt)</p>
+                  <p className="text-[10px] text-fg-subtle">Full history &amp; state</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setChatMenuOpen(false);
+                  archiveInputRef.current?.click();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs text-fg hover:bg-bg-subtle"
+              >
+                <Upload className="size-4 shrink-0 text-emerald-300" />
+                <div>
+                  <p className="font-medium">Restore Chat (.txt)</p>
+                  <p className="text-[10px] text-fg-subtle">Load previous session</p>
+                </div>
+              </button>
+            </div>
+          ) : null}
+
+          <input
+            ref={archiveInputRef}
+            type="file"
+            accept=".txt,text/plain,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleArchiveFile(file);
+            }}
+          />
         </div>
       </header>
+
+      {archiveError ? (
+        <div role="alert" className="flex items-center justify-between gap-3 border-b border-red-500/40 bg-red-950/35 px-4 py-2 text-xs text-red-200">
+          <span>{archiveError}</span>
+          <button
+            type="button"
+            onClick={() => setArchiveError(null)}
+            className="font-mono text-[10px] uppercase text-red-200/80 hover:text-fg"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {pendingArchive ? (
+        <div
+          role="alertdialog"
+          aria-live="assertive"
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-400/40 bg-bg-subtle px-4 py-2.5 text-xs text-fg"
+        >
+          <span>
+            {pendingArchive.snapshot ? (
+              <>Restore full previous session (<strong>{pendingArchive.log.length}</strong> messages + saved world &amp; state)?</>
+            ) : (
+              <>Restore <strong>{pendingArchive.log.length}</strong> messages from this older archive? Current world state will be kept.</>
+            )}
+          </span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={handleConfirmArchiveRestore}
+              className="rounded-lg bg-accent px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-accent-fg hover:opacity-90"
+            >
+              Restore Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingArchive(null)}
+              className="rounded-lg border border-line-strong px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-fg-muted hover:text-fg"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="relative flex min-h-0 flex-1">
         {night ? <div className="night-veil pointer-events-none absolute inset-0 z-10" /> : null}
         <section className={cn("flex min-w-0 flex-1 flex-col", !showHall && "hidden lg:flex")}>
-          <div className="relative min-h-0 flex-1">
-            <div
-              className="pointer-events-none absolute inset-0 opacity-20"
-              style={{
-                backgroundImage: "url(/art/chamber.jpg)",
-                backgroundSize: "cover",
-                backgroundPosition: "center",
-              }}
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-bg/80 via-bg/92 to-bg" />
+          <div className="relative min-h-0 flex-1 overflow-hidden">
+            {(() => {
+              const hallBg = hallBackgroundForLocation(`${world.clock.floor} ${world.clock.location}`);
+              return (
+                <>
+                  <div
+                    className="pointer-events-none absolute inset-0 transition-all duration-700"
+                    style={{
+                      backgroundImage: `url(${hallBg.src})`,
+                      backgroundSize: "cover",
+                      backgroundPosition: "center",
+                      opacity: night ? 0.16 : 0.28,
+                      filter: night ? "contrast(1.08) brightness(0.78) saturate(0.85)" : "contrast(1.05) saturate(0.92)",
+                    }}
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_28%,rgba(10,9,8,0.88)_100%)]" />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-bg/75 via-bg/88 to-bg" />
+                  <div className="pointer-events-none absolute bottom-2 left-4 z-10 hidden sm:block">
+                    <span className="rounded border border-line/70 bg-bg/70 px-2 py-0.5 font-mono text-[8px] uppercase tracking-[0.18em] text-fg-subtle">
+                      {hallBg.label}
+                    </span>
+                  </div>
+                </>
+              );
+            })()}
             <div className="relative h-full">
               <SceneView />
             </div>

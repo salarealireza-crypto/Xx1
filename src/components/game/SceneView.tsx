@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, ClipboardCopy, ClipboardPaste, Download, RefreshCw, Upload, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ClipboardCopy, ClipboardPaste, Pin, RefreshCw, RotateCcw, X } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { applyManualReply, copyTurnPrompt, flushSave, regenerateReply, submitAction } from "@/lib/game/play";
-import { parseChatArchive, serializeChatArchive } from "@/lib/game/chat-archive";
+import { portraitFor } from "@/lib/game/portraits";
+import { clearSave } from "@/lib/game/save";
 import { useGame } from "@/lib/game/store";
-import type { SceneTurn } from "@/lib/game/types";
 import { cn } from "@/lib/utils";
+import { CharacterAvatar } from "./CharacterAvatar";
 import { CopyButton } from "./CopyButton";
 
 const SPEAKERS: Record<string, string> = {
@@ -20,6 +21,14 @@ const SPEAKERS: Record<string, string> = {
   Ilka: "var(--color-spk-vera)",
   Liese: "var(--color-spk-other)",
   Konrad: "var(--color-spk-other)",
+  Seraphine: "var(--color-spk-adelheid)",
+  Johanna: "var(--color-spk-vera)",
+  Dreyer: "var(--color-spk-other)",
+  Anton: "var(--color-spk-other)",
+  Bohdan: "var(--color-spk-other)",
+  Luka: "var(--color-spk-other)",
+  Tomas: "var(--color-spk-other)",
+  Emmerich: "var(--color-spk-other)",
 };
 
 function speakerOf(p: string): { name?: string; color?: string } {
@@ -58,6 +67,29 @@ function TypeScene({ text, active }: { text: string; active: boolean }) {
       <div className="scene-prose text-[16.5px] leading-[1.65] text-fg sm:text-[17.5px]">
         {paras.map((p, i) => {
           const sp = speakerOf(p);
+          const hasPortrait = Boolean(sp.name && portraitFor(sp.name));
+          const isDialogue = p.trimStart().startsWith('"') || hasPortrait;
+          if (sp.name && isDialogue) {
+            return (
+              <div key={i} className="my-2 flex items-start gap-2.5">
+                <CharacterAvatar
+                  name={sp.name}
+                  size="sm"
+                  className="mt-1 h-8 w-8 shrink-0 rounded-full border-line-strong"
+                />
+                <p
+                  dir="auto"
+                  className={cn("min-w-0 flex-1", p.trimStart().startsWith('"') && "italic")}
+                  style={sp.color ? { color: sp.color } : undefined}
+                >
+                  <span className="mr-2 font-mono text-[10px] not-italic uppercase tracking-[0.14em] opacity-75">
+                    {sp.name}
+                  </span>
+                  {p}
+                </p>
+              </div>
+            );
+          }
           return (
             <p
               key={i}
@@ -83,48 +115,55 @@ export function SceneView() {
   const notice = useGame((s) => s.notice);
   const nightSummary = useGame((s) => s.nightSummary);
   const setSceneVariant = useGame((s) => s.setSceneVariant);
-  const replaceChatLog = useGame((s) => s.replaceChatLog);
+  const addChronicleFact = useGame((s) => s.addChronicleFact);
+  const restartChat = useGame((s) => s.restartChat);
+  const reset = useGame((s) => s.reset);
+  const start = useGame((s) => s.start);
   const endRef = useRef<HTMLDivElement>(null);
-  const importRef = useRef<HTMLInputElement>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+  const [pinnedIds, setPinnedIds] = useState<Record<string, boolean>>({});
   const [archiveMessage, setArchiveMessage] = useState<string | null>(null);
-  const [pendingImport, setPendingImport] = useState<SceneTurn[] | null>(null);
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [bridgeMessage, setBridgeMessage] = useState<string | null>(null);
   const [copyingPrompt, setCopyingPrompt] = useState(false);
 
+  const handlePinSceneFact = (turnId: string, sceneText: string) => {
+    const clean = sceneText.replace(/\s+/g, " ").trim();
+    const firstSentence = clean.match(/^[^.!?]+[.!?]/)?.[0] ?? clean.slice(0, 160);
+    const fact = firstSentence.slice(0, 180).trim();
+    if (!fact) return;
+    addChronicleFact(fact, "canon");
+    void flushSave();
+    setPinnedIds((prev) => ({ ...prev, [turnId]: true }));
+    useGame.getState().setNotice("Pinned scene fact to Ledger.");
+  };
+
   const lastScene = useMemo(() => [...log].reverse().find((t) => t.role === "scene")?.id, [log]);
 
-  const exportChat = () => {
-    const blob = new Blob([serializeChatArchive(log)], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `egunsentia-chat-${new Date().toISOString().slice(0, 10)}.txt`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setArchiveMessage("Chat archive downloaded.");
-  };
-
-  const importChat = async (file: File) => {
-    try {
-      const imported = parseChatArchive(await file.text());
-      setPendingImport(imported);
-      setArchiveMessage(null);
-    } catch (error) {
-      setArchiveMessage(error instanceof Error ? error.message : "The chat archive could not be read.");
-    } finally {
-      if (importRef.current) importRef.current.value = "";
-    }
-  };
-
-  const confirmImport = () => {
-    if (!pendingImport) return;
-    replaceChatLog(pendingImport);
+  const handleRestartChatOnly = () => {
+    restartChat();
     void flushSave();
-    setArchiveMessage(`Restored ${pendingImport.length} messages. The campaign state was left unchanged.`);
-    setPendingImport(null);
+    setConfirmRestart(false);
+    setBridgeMessage(null);
+    setArchiveMessage("Chat restarted from the opening scene. Campaign state was preserved.");
+  };
+
+  const handleFullCampaignReset = async () => {
+    const expectedRevision = useGame.getState().remoteRevision ?? 0;
+    try {
+      await clearSave({ data: { expectedRevision } });
+    } catch {
+      /* proceed with local reset */
+    }
+    reset();
+    useGame.getState().setRemoteRevision(0);
+    start();
+    void flushSave();
+    setConfirmRestart(false);
+    setBridgeMessage(null);
+    setArchiveMessage("Full campaign and chat reset to Day 1.");
   };
 
   const handleCopyPrompt = async () => {
@@ -201,35 +240,44 @@ export function SceneView() {
             >
               <ClipboardPaste className="size-4" /> Paste Reply
             </button>
-            <button type="button" onClick={exportChat} className="inline-flex min-h-10 items-center gap-2 rounded-lg px-3 text-xs text-fg shadow-[var(--shadow-border)] hover:bg-bg-subtle" aria-label="Download chat as TXT">
-              <Download className="size-4" /> Download TXT
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmRestart((v) => !v);
+              }}
+              disabled={busy}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs text-accent-soft shadow-[var(--shadow-border)] hover:bg-bg-subtle disabled:opacity-40"
+              aria-label="Restart chat"
+            >
+              <RotateCcw className="size-3.5" /> Restart Chat
             </button>
-            <button type="button" onClick={() => importRef.current?.click()} className="inline-flex min-h-10 items-center gap-2 rounded-lg px-3 text-xs text-fg shadow-[var(--shadow-border)] hover:bg-bg-subtle" aria-label="Import chat TXT">
-              <Upload className="size-4" /> Import TXT
-            </button>
-            <input ref={importRef} type="file" accept=".txt,text/plain,application/json" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void importChat(file); }} />
           </div>
 
-          {pendingImport ? (
+          {confirmRestart ? (
             <div
               role="alertdialog"
               aria-live="assertive"
               className="mt-2 flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/40 bg-bg-subtle px-4 py-3 text-xs text-fg"
             >
-              <span>
-                Replace the current chat with <strong>{pendingImport.length}</strong> archived messages? World and campaign state remain unchanged.
-              </span>
-              <div className="flex gap-2">
+              <span>Start the chat over from the beginning? Choose whether to clear chat only or reset the full campaign.</span>
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={confirmImport}
+                  onClick={handleRestartChatOnly}
                   className="min-h-9 rounded-lg bg-accent px-3 font-mono text-[10px] uppercase tracking-[0.14em] text-accent-fg hover:opacity-90"
                 >
-                  Replace chat
+                  Restart Chat
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPendingImport(null)}
+                  onClick={() => void handleFullCampaignReset()}
+                  className="min-h-9 rounded-lg border border-accent/60 px-3 font-mono text-[10px] uppercase tracking-[0.14em] text-accent-soft hover:bg-bg"
+                >
+                  Reset Campaign
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRestart(false)}
                   className="min-h-9 rounded-lg px-3 font-mono text-[10px] uppercase tracking-[0.14em] text-fg-muted shadow-[var(--shadow-border)] hover:text-fg"
                 >
                   Cancel
@@ -319,6 +367,18 @@ export function SceneView() {
                       <TypeScene text={versions[activeIndex]} active={turn.id === lastScene} />
                       <div className="mt-1 flex flex-wrap items-center gap-1">
                         <CopyButton text={versions[activeIndex]} />
+                        <button
+                          type="button"
+                          onClick={() => handlePinSceneFact(turn.id, versions[activeIndex])}
+                          className={cn(
+                            "inline-flex min-h-9 items-center gap-1 rounded-md px-2 font-mono text-[10px] uppercase tracking-[0.12em] hover:bg-bg-subtle",
+                            pinnedIds[turn.id] ? "text-amber-300" : "text-fg-muted",
+                          )}
+                          aria-label="Pin fact to Ledger"
+                        >
+                          <Pin className="size-3.5" />
+                          {pinnedIds[turn.id] ? "Pinned" : "Pin Fact"}
+                        </button>
                         {previousPlayer ? (
                           <>
                             <button type="button" onClick={() => { setSceneVariant(turn.id, activeIndex - 1); void flushSave(); }} disabled={activeIndex <= 0} className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 font-mono text-[10px] uppercase tracking-[0.12em] text-fg-muted hover:bg-bg-subtle disabled:opacity-30" aria-label="Previous AI answer">
